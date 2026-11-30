@@ -11,12 +11,20 @@ from loguru import logger
 from basic_memory.cli.app import app
 from basic_memory.cli.auto_update import AutoUpdateResult, AutoUpdateStatus, run_auto_update
 from basic_memory.config import ConfigManager, init_mcp_logging
+from basic_memory.mcp.auth import static_bearer_auth
 
 
 class _DeferredMcpServer:
+    # Set by the command before run(); read here so the server module (and the
+    # whole tool stack) still imports only when the transport actually starts.
+    auth_token: str | None = None
+
     def run(self, *args: Any, **kwargs: Any) -> None:  # pragma: no cover
         from basic_memory.mcp.server import mcp as live_mcp_server
 
+        # FastMCP reads server.auth when it builds the HTTP app, so installing the
+        # verifier here gates every route without changing the module-level server.
+        live_mcp_server.auth = static_bearer_auth(self.auth_token)
         live_mcp_server.run(*args, **kwargs)
 
 
@@ -64,6 +72,15 @@ def mcp(
     port: int = typer.Option(8000, help="Port for HTTP transports"),
     path: str = typer.Option("/mcp", help="Path prefix for streamable-http transport"),
     project: Optional[str] = typer.Option(None, help="Restrict MCP server to single project"),
+    auth_token: Optional[str] = typer.Option(
+        None,
+        "--auth-token",
+        envvar="BASIC_MEMORY_MCP_AUTH_TOKEN",
+        help=(
+            "Require this bearer token on HTTP transports. Ignored for stdio, which "
+            "is already limited to the client that spawned the process."
+        ),
+    ),
 ):  # pragma: no cover
     """Run the MCP server with configurable transport options.
 
@@ -143,22 +160,45 @@ def mcp(
     logger.info(f"Starting MCP server with {transport.upper()} transport")
 
     if transport == "stdio":
+        # Trigger: a bearer token is configured but stdio cannot carry one.
+        # Why: the token may come from a globally exported env var, so failing here
+        #      would break a working local setup for no security gain.
+        # Outcome: warn once and start the server without inbound auth.
+        if auth_token:
+            warning = (
+                "--auth-token is ignored for the stdio transport; stdio is limited to "
+                "the client that spawned the process."
+            )
+            typer.echo(f"Warning: {warning}", err=True)
+            logger.warning(warning)
+        mcp_server.auth_token = None
         mcp_server.run(
             transport=transport,
         )
     elif transport == "streamable-http" or transport == "sse":
+        mcp_server.auth_token = auth_token
+
         # Trigger: HTTP/SSE bind host is not a loopback address.
-        # Why: these transports have no inbound authentication, so every MCP tool
-        #      (bm_write, bm_delete, bm_project_create, ...) is reachable by
-        #      anyone who can reach the port.
+        # Why: these transports have no inbound authentication unless --auth-token is
+        #      set, and even then every caller shares one secret. Every MCP tool
+        #      (bm_write, bm_delete, bm_project_create, ...) is reachable by anyone
+        #      who can reach the port.
         # Outcome: warn on stderr and in the MCP log; startup proceeds because
         #          containers legitimately bind 0.0.0.0 behind their own network.
         if not is_loopback_host(host):
-            warning = (
-                f"MCP {transport} transport is bound to {host}, which is reachable from "
-                "other machines. This server has no authentication; bind to 127.0.0.1 "
-                "unless the network is trusted."
-            )
+            if auth_token:
+                warning = (
+                    f"MCP {transport} transport is bound to {host} and protected by a shared "
+                    "bearer token. The token identifies the deployment, not the caller; "
+                    "terminate TLS and add per-user credentials in front of it for a team "
+                    "server."
+                )
+            else:
+                warning = (
+                    f"MCP {transport} transport is bound to {host}, which is reachable from "
+                    "other machines. This server has no authentication; bind to 127.0.0.1 "
+                    "or set --auth-token unless the network is trusted."
+                )
             typer.echo(f"Warning: {warning}", err=True)
             logger.warning(warning)
 

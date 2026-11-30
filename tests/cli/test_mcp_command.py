@@ -1,8 +1,9 @@
 """Tests for the `basic-memory mcp` command's HTTP bind defaults (#1578).
 
-The HTTP/SSE transports have no inbound authentication, so the command must bind to
-loopback by default, warn when bound elsewhere, and install FastMCP's Host/Origin guard
-on both transports while honoring FastMCP's configured allowlists.
+The HTTP/SSE transports have no inbound authentication unless `--auth-token` is
+set, so the command must bind to loopback by default, warn when bound elsewhere,
+and install FastMCP's Host/Origin guard on both transports while honoring
+FastMCP's configured allowlists.
 """
 
 from typing import Any, Literal
@@ -17,6 +18,7 @@ from typer.testing import CliRunner
 import basic_memory.cli.commands.mcp as mcp_mod
 from basic_memory.cli.auto_update import AutoUpdateResult, AutoUpdateStatus, InstallSource
 from basic_memory.cli.main import app as cli_app
+from basic_memory.mcp.auth import static_bearer_auth
 from basic_memory.mcp.server import mcp as live_mcp_server
 
 runner = CliRunner()
@@ -24,6 +26,14 @@ runner = CliRunner()
 type HttpTransport = Literal["streamable-http", "sse"]
 
 WARNING_TEXT = "has no authentication"
+AUTH_TOKEN = "team-shared-secret"
+
+
+@pytest.fixture(autouse=True)
+def reset_auth_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep bearer-token state from leaking between tests sharing the live server."""
+    monkeypatch.setattr(live_mcp_server, "auth", None)
+    monkeypatch.setattr(mcp_mod.mcp_server, "auth_token", None)
 
 
 @pytest.fixture
@@ -144,6 +154,135 @@ def test_guard_installed_once_per_transport(transport: HttpTransport) -> None:
     app = live_mcp_server.http_app(transport=transport, host_origin_protection="auto")
 
     assert _guard_middleware_count(app.user_middleware) == 1
+
+
+# --- Bearer token gate ---
+
+
+def test_static_bearer_auth_is_disabled_without_a_token() -> None:
+    assert static_bearer_auth(None) is None
+    assert static_bearer_auth("") is None
+
+
+@pytest.mark.asyncio
+async def test_static_bearer_auth_accepts_only_the_exact_token() -> None:
+    verifier = static_bearer_auth(AUTH_TOKEN)
+    assert verifier is not None
+
+    assert await verifier.verify_token(AUTH_TOKEN) is not None
+    assert await verifier.verify_token(AUTH_TOKEN[:-1]) is None
+    assert await verifier.verify_token(f"{AUTH_TOKEN}x") is None
+    assert await verifier.verify_token("") is None
+    # A non-ASCII candidate must be rejected, not raise out of compare_digest.
+    assert await verifier.verify_token("tökén") is None
+
+
+def test_http_command_installs_the_token(captured_run: dict[str, Any]) -> None:
+    result = runner.invoke(cli_app, ["mcp", "--transport", "sse", "--auth-token", AUTH_TOKEN])
+
+    assert result.exit_code == 0, result.output
+    assert mcp_mod.mcp_server.auth_token == AUTH_TOKEN
+
+
+def test_auth_token_env_var_is_honored(
+    captured_run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BASIC_MEMORY_MCP_AUTH_TOKEN", AUTH_TOKEN)
+
+    result = runner.invoke(cli_app, ["mcp", "--transport", "streamable-http"])
+
+    assert result.exit_code == 0, result.output
+    assert mcp_mod.mcp_server.auth_token == AUTH_TOKEN
+
+
+def test_stdio_warns_and_ignores_the_token(captured_run: dict[str, Any]) -> None:
+    result = runner.invoke(cli_app, ["mcp", "--auth-token", AUTH_TOKEN])
+
+    assert result.exit_code == 0, result.output
+    assert mcp_mod.mcp_server.auth_token is None
+    assert "ignored for the stdio transport" in result.output
+
+
+def test_non_loopback_http_reports_the_token_instead_of_no_auth(
+    captured_run: dict[str, Any],
+) -> None:
+    result = runner.invoke(
+        cli_app, ["mcp", "--transport", "sse", "--host", "0.0.0.0", "--auth-token", AUTH_TOKEN]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "shared bearer token" in result.output
+    assert WARNING_TEXT not in result.output
+
+
+def test_deferred_server_installs_the_verifier(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(live_mcp_server, "run", lambda *args, **kwargs: None)
+
+    server = mcp_mod._DeferredMcpServer()
+    server.auth_token = AUTH_TOKEN
+    server.run(transport="streamable-http")
+
+    assert live_mcp_server.auth is not None
+
+
+def _initialize_payload() -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "pytest", "version": "1"},
+        },
+    }
+
+
+STREAMABLE_HEADERS = {"Accept": "application/json, text/event-stream"}
+
+
+@pytest.mark.asyncio
+async def test_streamable_http_requires_the_bearer_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(live_mcp_server, "auth", static_bearer_auth(AUTH_TOKEN))
+    app = live_mcp_server.http_app(transport="streamable-http", host_origin_protection="auto")
+    asgi = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+
+    # The session manager only starts under the app lifespan, so the accepted
+    # request has to run inside it; the rejected ones are answered by the auth
+    # middleware before routing either way.
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=asgi, base_url="http://127.0.0.1:8000"
+        ) as client:
+            missing = await client.post(
+                "/mcp", json=_initialize_payload(), headers=STREAMABLE_HEADERS
+            )
+            wrong = await client.post(
+                "/mcp",
+                json=_initialize_payload(),
+                headers={**STREAMABLE_HEADERS, "Authorization": "Bearer nope"},
+            )
+            allowed = await client.post(
+                "/mcp",
+                json=_initialize_payload(),
+                headers={**STREAMABLE_HEADERS, "Authorization": f"Bearer {AUTH_TOKEN}"},
+            )
+
+    assert missing.status_code == 401
+    assert wrong.status_code == 401
+    assert allowed.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_sse_requires_the_bearer_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(live_mcp_server, "auth", static_bearer_auth(AUTH_TOKEN))
+
+    async with _loopback_client("sse") as client:
+        missing = await client.get("/sse")
+
+    assert missing.status_code == 401
 
 
 # --- Background update at MCP startup (#2000) ---
