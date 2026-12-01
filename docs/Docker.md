@@ -283,7 +283,43 @@ docker-compose logs -f basic-memory
    If using HTTP transport, consider using reverse proxy with SSL/TLS and authentication if the endpoint is available on
    a network.
 
-4. **IMPORTANT:** The HTTP endpoints have no authorization. They should not be exposed on a public network.  
+4. **IMPORTANT:** The HTTP endpoints have no per-user authorization. They
+   should not be exposed on a public network. For a remote or team deployment,
+   also set a bearer token (see below) and terminate TLS in front of the
+   container.
+
+### Requiring a bearer token
+
+`basic-memory mcp` accepts `--auth-token` (or the `BASIC_MEMORY_MCP_AUTH_TOKEN`
+environment variable) on the `streamable-http` and `sse` transports. With it
+set, every request must send `Authorization: Bearer <token>`; requests without
+a valid token get `401`.
+
+```yaml
+basic-memory:
+  command: ["basic-memory", "mcp", "--transport", "streamable-http",
+            "--host", "0.0.0.0", "--port", "8000", "--path", "/mcp"]
+  environment:
+    - BASIC_MEMORY_MCP_AUTH_TOKEN=${BASIC_MEMORY_MCP_AUTH_TOKEN}
+```
+
+```json
+{
+  "mcpServers": {
+    "basic-memory-team": {
+      "type": "http",
+      "url": "https://memory.example.com/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+One token is shared by every client: it gates the endpoint, but it does not
+identify individual users or provide an audit trail. Rotate it by restarting
+the container with a new value. An empty or unset value disables the gate
+entirely, so confirm the variable reaches the container. The `stdio` transport
+ignores the token, since only the client that spawned the process can reach it.
 
 ## Integration Examples
 

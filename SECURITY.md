@@ -69,6 +69,10 @@ Related ecosystem context:
   stdio; the optional REST API is intended for localhost use. The optional
   `streamable-http` and `sse` MCP transports bind to `127.0.0.1` unless `--host`
   says otherwise, and reject foreign `Host`/`Origin` headers on loopback.
+- The HTTP MCP transports have no per-user access control. `--auth-token` (or
+  `BASIC_MEMORY_MCP_AUTH_TOKEN`) gates the endpoint behind one shared bearer
+  secret, so it identifies the deployment, not the caller: it does not separate
+  users or record who invoked a tool.
 - Basic Memory is designed for single-user local knowledge bases and does not
   implement access controls between operating-system users.
 
@@ -78,5 +82,9 @@ Related ecosystem context:
 - Project paths in Basic Memory config come from trusted local configuration.
 - If exposing the REST API, bind it only to localhost.
 - Only pass a non-loopback `--host` (such as `0.0.0.0`) to `basic-memory mcp`
-  on a trusted network. The HTTP transports have no authentication.
+  on a trusted network. The HTTP transports have no authentication unless
+  `--auth-token` (or `BASIC_MEMORY_MCP_AUTH_TOKEN`) is set.
+- When setting `--auth-token`, terminate TLS in front of the server and read
+  the token from the environment or a container secret rather than a command
+  line that lands in shell history.
 - Review any third-party MCP servers before adding them to your host config.
