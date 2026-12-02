@@ -1,0 +1,37 @@
+# Reverse proxy for the team MCP endpoint.
+# The container listens on 127.0.0.1:8000; this is the only public surface.
+#
+#   memory.example.com {
+#       ...
+#   }
+#
+# SSE / streamable-http: buffering must be off or the client sees no events.
+
+memory.example.com {
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:8000 {
+		flush_interval -1
+	}
+
+	# --- Per-user gate (optional, choose ONE of the two designs) ---
+	#
+	# Design A (default): the app checks a shared bearer token. Clients send
+	#   Authorization: Bearer <token>. Everyone shares one secret: you can tell
+	#   the deployment apart, not the person.
+	#
+	# Design B: Caddy checks individual credentials, the app token is left unset
+	#   (remove BASIC_MEMORY_MCP_AUTH_TOKEN and set BASIC_MEMORY_ALLOW_NO_TOKEN=1).
+	#   Clients then send Authorization: Basic ... and every teammate gets their
+	#   own credential, revocable one at a time. Attribution still lives in the
+	#   proxy log, not in the notes.
+	#
+	# basic_auth {
+	# 	alice $2a$14$<bcrypt-hash>
+	# 	bob   $2a$14$<bcrypt-hash>
+	# }
+
+	# Optional hardening: allow only the office/VPN ranges.
+	# @blocked not remote_ip 10.0.0.0/8 192.168.0.0/16
+	# respond @blocked 403
+}

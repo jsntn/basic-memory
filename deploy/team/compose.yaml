@@ -1,0 +1,38 @@
+# Team knowledge-base deployment.
+#
+#   cp .env.example .env      # then set BASIC_MEMORY_MCP_AUTH_TOKEN
+#   docker compose -f deploy/team/compose.yaml up -d --build
+#
+# The container binds to 127.0.0.1 only; a TLS reverse proxy (Caddyfile next to
+# this file) is what the team connects to.
+
+services:
+  basic-memory:
+    build:
+      context: ../..
+      dockerfile: deploy/team/Dockerfile
+    image: basic-memory-team:local
+    container_name: basic-memory-team
+    restart: unless-stopped
+    stop_grace_period: 60s
+
+    ports:
+      - "127.0.0.1:8000:8000"
+
+    environment:
+      # Required. The entrypoint refuses to start without it.
+      BASIC_MEMORY_MCP_AUTH_TOKEN: ${BASIC_MEMORY_MCP_AUTH_TOKEN:?set BASIC_MEMORY_MCP_AUTH_TOKEN in .env}
+      BASIC_MEMORY_TEAM_PROJECT: ${BASIC_MEMORY_TEAM_PROJECT:-team}
+      BASIC_MEMORY_LOG_LEVEL: ${BASIC_MEMORY_LOG_LEVEL:-INFO}
+      # Set when the team grows past one writer; see README "Postgres".
+      # BASIC_MEMORY_DATABASE_BACKEND: postgres
+      # BASIC_MEMORY_DATABASE_URL: postgresql+asyncpg://user:pass@postgres:5432/basic_memory
+
+    volumes:
+      # Canonical notes: the markdown files the team reads and writes.
+      - ${BASIC_MEMORY_NOTES_DIR:-./team-notes}:/data/notes
+      # Derived + secret state: config.json, memory.db, fastembed cache.
+      - basic-memory-state:/data/state
+
+volumes:
+  basic-memory-state:
