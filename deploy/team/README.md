@@ -103,12 +103,12 @@ deploy/team/backup.sh /var/backups/basic-memory
 恢复：
 
 ```bash
-docker compose -f deploy/team/compose.yaml down
-# 1) 把 notes tar 解到 BASIC_MEMORY_NOTES_DIR
-# 2) 把 memory-*.db 复制到卷里：
-docker compose -f deploy/team/compose.yaml up -d
+# 停容器但不要 down：cp 需要容器存在，也不能覆盖正在使用的 SQLite
+docker compose -f deploy/team/compose.yaml stop basic-memory
+# 1) 把 notes tar 解到 .env 的 BASIC_MEMORY_NOTES_DIR（默认 deploy/team/team-notes）
+# 2) 可选：把 memory-*.db 复制回卷里；数据库是派生态，跳过则启动时从笔记重建
 docker compose -f deploy/team/compose.yaml cp memory-20261202-030000.db basic-memory:/data/state/memory.db
-docker compose -f deploy/team/compose.yaml restart basic-memory
+docker compose -f deploy/team/compose.yaml up -d
 ```
 
 数据库只是派生态：即使丢了，删掉 `memory.db` 后重启，服务会从笔记重建索引

@@ -30,7 +30,9 @@ __pycache__/
 # Virtual environments (uv creates these during build)
 .venv/
 venv/
-.env
+# Nested .env files (deploy/team/.env holds the auth token). Patterns without
+# ** only match the context root under Docker's filepath.Match rules.
+**/.env
 
 # CI/CD files
 .github/
@@ -48,6 +50,9 @@ examples/
 .basic-memory/
 *.db
 *.sqlite3
+# Host-side team deployment state (notes and backup snapshots are not image data)
+deploy/team/team-notes/
+deploy/team/backups/
 
 # OS files
 .DS_Store

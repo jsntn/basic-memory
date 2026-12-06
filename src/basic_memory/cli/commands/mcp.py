@@ -11,7 +11,6 @@ from loguru import logger
 from basic_memory.cli.app import app
 from basic_memory.cli.auto_update import AutoUpdateResult, AutoUpdateStatus, run_auto_update
 from basic_memory.config import ConfigManager, init_mcp_logging
-from basic_memory.mcp.auth import static_bearer_auth
 
 
 class _DeferredMcpServer:
@@ -20,6 +19,9 @@ class _DeferredMcpServer:
     auth_token: str | None = None
 
     def run(self, *args: Any, **kwargs: Any) -> None:  # pragma: no cover
+        # Imported here with the server: every CLI command imports this module, and
+        # a module-scope import would pull FastMCP into all of them.
+        from basic_memory.mcp.auth import static_bearer_auth
         from basic_memory.mcp.server import mcp as live_mcp_server
 
         # FastMCP reads server.auth when it builds the HTTP app, so installing the
