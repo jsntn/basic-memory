@@ -1,6 +1,6 @@
 # Team Basic Memory — 集中式团队记忆库
 
-用 Docker 跑你打过补丁的 Basic Memory（`feat/mcp-auth-token`），所有 MCP 工具通过
+用 Docker 跑你打过补丁的 Basic Memory（`deploy/team-server` 分支），所有 MCP 工具通过
 `streamable-http` 暴露，由一个共享 Bearer token 保护，TLS 和网络边界交给反向代理。
 
 ```
@@ -95,6 +95,15 @@ OK: endpoint is reachable and gated
 | `/data/notes`（宿主目录） | Markdown 笔记，唯一真相 | tar，或放进 git 定期提交 |
 | `/data/state`（命名卷） | `config.json`、`memory.db`、fastembed 缓存 | `VACUUM INTO` 快照 |
 
+宿主侧的 notes 目录默认是 compose 文件旁的 `deploy/team/team-notes/`（可用 `.env` 的
+`BASIC_MEMORY_NOTES_DIR` 覆盖）。容器以 UID 1000 运行；目录若由 Docker 自动创建，属主是
+root，首次注册或写笔记会失败。首次部署前先建好并改属主：
+
+```bash
+mkdir -p deploy/team/team-notes
+sudo chown -R 1000:1000 deploy/team/team-notes
+```
+
 ```bash
 # 每天一次
 deploy/team/backup.sh /var/backups/basic-memory
@@ -131,7 +140,7 @@ docker compose -f deploy/team/compose.yaml exec basic-memory \
 
 ```bash
 # 升级：改代码 → 重建镜像 → 滚动重启（只有一个实例，中断几秒）
-git switch feat/mcp-auth-token && git pull
+git switch deploy/team-server && git pull
 docker compose -f deploy/team/compose.yaml up -d --build
 
 # 轮换 token：改 .env 后重启，然后通知所有客户端更新

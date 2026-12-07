@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# Team deployment image for the patched Basic Memory (feat/mcp-auth-token).
+# Team deployment image for the patched Basic Memory (deploy/team-server).
 # Build from the repository root:
 #   docker build -f deploy/team/Dockerfile -t basic-memory-team:local .
 #
@@ -54,6 +54,6 @@ USER appuser
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD basic-memory --version || exit 1
+    CMD python -c "import os, socket; socket.create_connection(('127.0.0.1', int(os.environ.get('BASIC_MEMORY_MCP_PORT', '8000'))), 3).close()"
 
 ENTRYPOINT ["/usr/local/bin/team-entrypoint.sh"]

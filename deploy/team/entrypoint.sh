@@ -28,8 +28,25 @@ fi
 mkdir -p "$NOTES"
 
 # Idempotent registration: `project add` refuses an existing project, and the
-# config volume now has to survive restarts and rolling upgrades.
-if ! basic-memory project info "$PROJECT" --json --local >/dev/null 2>&1; then
+# config volume now has to survive restarts and rolling upgrades. A state volume
+# also outlives a changed BASIC_MEMORY_NOTES_DIR, so an existing project whose
+# path no longer matches the mount must fail loudly instead of serving the old
+# directory.
+if info=$(basic-memory project info "$PROJECT" --json --local 2>/dev/null); then
+    registered=$(printf '%s' "$info" | python -c 'import json, sys; print(json.load(sys.stdin).get("project_path", ""))')
+    if [ -z "$registered" ]; then
+        echo "refusing to start: project '$PROJECT' exists but reports no path" >&2
+        exit 1
+    fi
+    # Ignore a trailing slash on either side: only the directory matters.
+    case "$registered" in */) registered=${registered%/} ;; esac
+    case "$NOTES" in */) NOTES=${NOTES%/} ;; esac
+    if [ "$registered" != "$NOTES" ]; then
+        echo "refusing to start: project '$PROJECT' is registered at '$registered', not '$NOTES'" >&2
+        echo "move it with 'basic-memory project move $PROJECT $NOTES', or rebuild the state volume" >&2
+        exit 1
+    fi
+else
     echo "registering project '$PROJECT' at $NOTES"
     # --no-wait: the MCP server's startup recovery indexes the existing files in
     # the background; blocking here would delay the first healthy response.

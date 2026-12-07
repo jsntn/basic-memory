@@ -8,6 +8,8 @@ FastMCP's configured allowlists.
 
 from typing import Any, Literal
 
+import asyncio
+import contextlib
 import fastmcp
 import httpx
 import pytest
@@ -169,7 +171,9 @@ async def test_static_bearer_auth_accepts_only_the_exact_token() -> None:
     verifier = static_bearer_auth(AUTH_TOKEN)
     assert verifier is not None
 
-    assert await verifier.verify_token(AUTH_TOKEN) is not None
+    accepted = await verifier.verify_token(AUTH_TOKEN)
+    assert accepted is not None
+    assert accepted.claims == {}
     assert await verifier.verify_token(AUTH_TOKEN[:-1]) is None
     assert await verifier.verify_token(f"{AUTH_TOKEN}x") is None
     assert await verifier.verify_token("") is None
@@ -253,9 +257,7 @@ async def test_streamable_http_requires_the_bearer_token(
     # request has to run inside it; the rejected ones are answered by the auth
     # middleware before routing either way.
     async with app.router.lifespan_context(app):
-        async with httpx.AsyncClient(
-            transport=asgi, base_url="http://127.0.0.1:8000"
-        ) as client:
+        async with httpx.AsyncClient(transport=asgi, base_url="http://127.0.0.1:8000") as client:
             missing = await client.post(
                 "/mcp", json=_initialize_payload(), headers=STREAMABLE_HEADERS
             )
@@ -276,6 +278,24 @@ async def test_streamable_http_requires_the_bearer_token(
 
 
 @pytest.mark.asyncio
+async def test_streamable_http_stays_open_without_a_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unset token must not become an accidental deny-all."""
+    monkeypatch.setattr(live_mcp_server, "auth", None)
+    app = live_mcp_server.http_app(transport="streamable-http", host_origin_protection="auto")
+    asgi = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=asgi, base_url="http://127.0.0.1:8000") as client:
+            response = await client.post(
+                "/mcp", json=_initialize_payload(), headers=STREAMABLE_HEADERS
+            )
+
+    assert response.status_code == 200
+
+
+@pytest.mark.asyncio
 async def test_sse_requires_the_bearer_token(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(live_mcp_server, "auth", static_bearer_auth(AUTH_TOKEN))
 
@@ -283,6 +303,55 @@ async def test_sse_requires_the_bearer_token(monkeypatch: pytest.MonkeyPatch) ->
         missing = await client.get("/sse")
 
     assert missing.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_sse_accepts_the_bearer_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(live_mcp_server, "auth", static_bearer_auth(AUTH_TOKEN))
+    app = live_mcp_server.http_app(transport="sse", host_origin_protection="auto")
+
+    # A valid SSE response is an endless stream, and httpx's ASGITransport buffers
+    # the body: drive the ASGI app directly and stop at the response start.
+    started = asyncio.Event()
+    statuses: list[int] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.start":
+            statuses.append(message["status"])
+            started.set()
+
+    async def receive() -> dict[str, Any]:
+        await asyncio.Event().wait()  # never resolves; cancelled with the request
+        return {"type": "http.disconnect"}
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/sse",
+        "raw_path": b"/sse",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"127.0.0.1:8000"),
+            (b"authorization", f"Bearer {AUTH_TOKEN}".encode()),
+        ],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8000),
+    }
+
+    async with app.router.lifespan_context(app):
+        task = asyncio.create_task(app(scope, receive, send))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=10)
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    assert statuses == [200]
 
 
 # --- Background update at MCP startup (#2000) ---
